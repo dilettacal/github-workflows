@@ -22,6 +22,24 @@ Release callers dispatch `X.Y.Z` once to open a release PR. With the
 `publish-merged-release.yml` caller, merging that PR publishes the tag and
 GitHub Release. Without it, dispatch the same version again after merging.
 
+To publish only after post-merge checks pass for the exact merged commit, call
+`publish-merged-release.yml` from a job that `needs:` those checks and pass the
+validated commit and version (the caller verifies that it is a merged
+`chore(release): X.Y.Z` PR; `validate-prepared` still checks the tree):
+
+```yaml
+publish:
+  needs: test
+  if: needs.test.outputs.release-version != ''
+  permissions:
+    contents: write
+  uses: dilettacal/github-workflows/.github/workflows/publish-merged-release.yml@<pinned-sha>
+  with:
+    workflows-ref: <pinned-sha>
+    release-sha: ${{ github.sha }}
+    release-version: ${{ needs.test.outputs.release-version }}
+```
+
 ## Development
 
 ```sh

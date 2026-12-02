@@ -4,6 +4,14 @@ All notable changes to these reusable GitHub Actions workflows are recorded here
 
 ## [Unreleased]
 
+### Added
+
+- `publish-merged-release.yml` accepts optional `release-sha` and `release-version` inputs, so a caller can publish only after its own checks pass for that exact merged commit (for example a `needs:` job after post-merge tests). Without them, the `pull_request.closed` behavior is unchanged.
+
+### Fixed
+
+- Merged-release publication resumes on retry: an existing tag on the release commit and an existing GitHub Release are reused instead of failing; a tag on another commit still stops for manual recovery.
+
 ## [0.1.2] - 2026-10-31
 
 ### Added
