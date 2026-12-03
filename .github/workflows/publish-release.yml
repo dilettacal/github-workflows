@@ -7,6 +7,11 @@ on:
         description: Stable X.Y.Z release version without v.
         required: true
         type: string
+      prepare-only:
+        description: Only prepare the release PR; never tag or publish (publish with publish-merged-release.yml after validation).
+        required: false
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       release-version:
@@ -17,6 +22,15 @@ on:
         description: The github-workflows SHA this caller pins in `uses:`. Callers must set it.
         required: false
         type: string
+      prepare-only:
+        description: >-
+          Only prepare the release PR; never tag or publish. Refuses a version that is already
+          tagged or is the default-branch HEAD release commit; publish that one with
+          publish-merged-release.yml after the caller's post-merge checks. Default false keeps
+          the legacy prepare-or-resume behavior.
+        required: false
+        type: boolean
+        default: false
     outputs:
       release-url:
         description: URL of the created or existing GitHub Release.
@@ -60,9 +74,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.release-version }}
+          PREPARE_ONLY: ${{ inputs.prepare-only }}
         run: |
           set -euo pipefail
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [ "$PREPARE_ONLY" = true ]; then
+            subject=$(git show -s --format=%s HEAD)
+            if git rev-parse -q --verify "refs/tags/v$RELEASE_VERSION" >/dev/null; then
+              echo "::error::v$RELEASE_VERSION is already tagged; nothing to prepare."
+              exit 1
+            elif [ "$subject" = "chore(release): $RELEASE_VERSION" ] || [ "${subject%% (#*}" = "chore(release): $RELEASE_VERSION" ]; then
+              echo "::error::$RELEASE_VERSION is already merged at $(git rev-parse HEAD) and not tagged. prepare-only never publishes: re-run the caller's post-merge checks, whose publish-merged-release.yml job publishes it."
+              exit 1
+            fi
+          fi
           if git rev-parse -q --verify "refs/tags/v$RELEASE_VERSION" >/dev/null; then
             tag_commit=$(git rev-list -n 1 "v$RELEASE_VERSION")
             subject=$(git show -s --format=%s "$tag_commit")
@@ -88,6 +113,11 @@ jobs:
           RELEASE_VERSION: ${{ inputs.release-version }}
           RELEASE_DATE: ${{ steps.date.outputs.utc }}
         run: python3 .shared-workflows/scripts/release.py rollover --version "$RELEASE_VERSION" --date "$RELEASE_DATE"
+      - name: Set up uv for uv.lock
+        if: ${{ !steps.state.outputs.resuming && hashFiles('uv.lock') != '' }}
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
       - name: Update project version and commit release
         if: ${{ !steps.state.outputs.resuming }}
         env:
@@ -99,21 +129,30 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$STARTING_COMMIT"
           VERSION_FILE=$(python3 .shared-workflows/scripts/release.py update-version --version "$RELEASE_VERSION")
+          files=(CHANGELOG.md "$VERSION_FILE")
+          if [ -f uv.lock ]; then
+            # Record the new project version; existing dependency pins stay (no --upgrade).
+            uv lock
+            uv lock --check
+            files+=(uv.lock)
+          fi
           git diff --check
-          git add CHANGELOG.md "$VERSION_FILE"
+          git add -- "${files[@]}"
           git diff --cached --quiet && { echo '::error::No release changes to commit'; exit 1; }
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "chore(release): $RELEASE_VERSION"
           branch="release/v$RELEASE_VERSION"
           remote_commit=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
           if [ -n "$remote_commit" ]; then
-            test "$remote_commit" = "$(git rev-parse HEAD)"
+            # Reuse a branch prepared earlier with the same content (commit times differ on re-runs).
+            git fetch -q origin "refs/heads/$branch"
+            git diff --quiet FETCH_HEAD HEAD || { echo "::error::$branch exists with different content; delete it or recover manually."; exit 1; }
           else
             git push origin "HEAD:refs/heads/$branch"
           fi
           gh pr list --head "$branch" --state open --json url --jq '.[0].url' | grep -q . || \
             gh pr create --base "$DEFAULT_BRANCH" --head "$branch" --title "chore(release): $RELEASE_VERSION" --body 'Prepared release; review and merge before publishing the tag.'
       - name: Create GitHub Release from changelog notes
-        if: ${{ steps.state.outputs.resuming }}
+        if: ${{ steps.state.outputs.resuming && !inputs.prepare-only }}
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
