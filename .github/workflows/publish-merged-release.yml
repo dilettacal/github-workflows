@@ -7,6 +7,16 @@ on:
         description: The github-workflows SHA this caller pins in `uses:`. Callers must set it.
         required: false
         type: string
+      release-sha:
+        description: >-
+          Merged release commit the caller has already validated. With release-version,
+          publishes it without a pull_request event (for example after a `needs:` test job).
+        required: false
+        type: string
+      release-version:
+        description: Stable X.Y.Z version of release-sha, without v.
+        required: false
+        type: string
   pull_request:
     branches: [main]
     types: [closed]
@@ -16,12 +26,15 @@ permissions:
 
 jobs:
   publish:
-    if: "${{ github.event.pull_request.merged && startsWith(github.event.pull_request.title, 'chore(release): ') }}"
+    if: "${{ (inputs.release-sha != '' && inputs.release-version != '') || (github.event.pull_request.merged && startsWith(github.event.pull_request.title, 'chore(release): ')) }}"
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-${{ github.repository }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ inputs.release-sha || github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
       - name: Check out this workflow revision
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -34,12 +47,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_TITLE: ${{ github.event.pull_request.title }}
+          RELEASE_SHA: ${{ inputs.release-sha }}
+          RELEASE_VERSION: ${{ inputs.release-version }}
         run: |
           set -euo pipefail
-          version="${PR_TITLE#chore(release): }"
-          version="${version%% *}"
+          if [ -n "$RELEASE_SHA" ]; then
+            test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+            version="$RELEASE_VERSION"
+          else
+            version="${PR_TITLE#chore(release): }"
+            version="${version%% *}"
+          fi
           python3 .shared-workflows/scripts/release.py validate-prepared --version "$version"
-          git tag "v$version"
-          git push origin "v$version"
-          python3 .shared-workflows/scripts/release.py release-notes --version "$version" > release-notes.md
-          gh release create "v$version" --title "v$version" --notes-file release-notes.md
+          # Retries resume; a tag on another commit stops for manual recovery.
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            if [ "$(git rev-list -n 1 "v$version")" != "$(git rev-parse HEAD)" ]; then
+              echo "::error::Tag v$version exists on another commit; recover manually."
+              exit 1
+            fi
+          else
+            git tag "v$version"
+            git push origin "v$version"
+          fi
+          if ! gh release view "v$version" >/dev/null 2>&1; then
+            python3 .shared-workflows/scripts/release.py release-notes --version "$version" > release-notes.md
+            gh release create "v$version" --title "v$version" --verify-tag --notes-file release-notes.md
+          fi
