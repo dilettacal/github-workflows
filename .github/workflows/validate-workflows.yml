@@ -21,5 +21,9 @@ jobs:
           python -m pip install --disable-pip-version-check pre-commit==4.3.0
           pre-commit run --all-files
       - uses: docker://rhysd/actionlint:1.7.9
+      # Exercises the uv.lock release path in tests/test_publish_release_workflow.py.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
       - name: Run release contract tests
         run: python3 -m unittest discover -s tests -v

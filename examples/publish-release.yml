@@ -18,3 +18,5 @@ jobs:
     with:
       release-version: ${{ inputs.release-version }}
       workflows-ref: <pinned-sha>
+      # Set when publish-merged-release.yml publishes after post-merge checks.
+      # prepare-only: true
